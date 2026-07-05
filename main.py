@@ -1,8 +1,10 @@
 from fastapi import FastAPI, HTTPException, Header
 from token_bucket import TokenBucket
+from datetime import datetime
 
 app = FastAPI()
 buckets = {} # maps api_key -> TokenBucket instance
+request_log = []
 
 API_KEY_LIMITS = {
     "premium_user": {"capacity": 20, "refill_rate": 5},
@@ -21,8 +23,22 @@ def get_bucket(api_key: str) -> TokenBucket:
 def protected_endpoint(x_api_key: str = Header(...)):
     bucket = get_bucket(x_api_key)
     if bucket.allow_request():
+        request_log.append({
+            "timestamp": datetime.now().isoformat(),
+            "api_key": x_api_key,
+            "status": "allowed"
+        })
         return {"message": "Request successful", "tokens_remaining": round(bucket.tokens, 2)}
     else:
+        request_log.append({
+            "timestamp": datetime.now().isoformat(),
+            "api_key": x_api_key,
+            "status": "rejected"
+        })
         raise HTTPException(status_code=429, detail="Rate limit exceeded")
+    
+@app.get("/logs")
+def get_logs():
+    return {"total_requests": len(request_log), "logs": request_log}
     
 
