@@ -40,5 +40,16 @@ def protected_endpoint(x_api_key: str = Header(...)):
 @app.get("/logs")
 def get_logs():
     return {"total_requests": len(request_log), "logs": request_log}
-    
+
+@app.get("/status/{api_key}")
+def get_status(api_key: str):
+    bucket = get_bucket(api_key)
+    bucket._refill()
+    return {
+        "api_key" : api_key,
+        "tokens_remaining" : round(bucket.tokens, 2),
+        "capacity" : bucket.capacity,
+        "refill_rate" : bucket.refill_rate
+
+    }
 
