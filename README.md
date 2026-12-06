@@ -2,71 +2,120 @@
 
 [![CI](https://github.com/stutimahajan234/rate-limiter/actions/workflows/ci.yml/badge.svg)](https://github.com/stutimahajan234/rate-limiter/actions)
 
-A FastAPI service that protects an endpoint with a **pluggable, thread-safe rate limiter**: four algorithms behind one interface, per-API-key tiers, standard rate-limit headers, and a deterministic test suite.
+A FastAPI service that protects an endpoint with a **pluggable, thread-safe rate limiter**: four algorithms behind one interface, per-API-key tiers, standard rate-limit headers, and an optional **Redis backend** whose atomic Lua scripts keep the limit correct across workers and instances.
 
 **Live demo:** https://rate-limiter-hsd7.onrender.com/docs
 
 ## Algorithms
 
-Select one with the `RATE_LIMIT_ALGORITHM` env var (default `token_bucket`).
+Select one with `RATE_LIMIT_ALGORITHM` (default `token_bucket`). Each exists as an in-memory class and as a Redis Lua script with identical behaviour.
 
-| Algorithm | Memory / key | Boundary burst? | Notes |
+| Algorithm | State / key | Boundary burst? | Notes |
 |---|---|---|---|
-| `token_bucket` | O(1) | No | Allows bursts up to capacity, enforces the average rate. Used by AWS API Gateway, Stripe. |
-| `fixed_window` | O(1) | **Yes (up to 2x)** | Cheapest; the flaw is demonstrated in `tests/test_limiters.py`. |
+| `token_bucket` | O(1) | No | Allows bursts up to capacity, enforces the average rate. |
+| `fixed_window` | O(1) | **Yes (up to 2x)** | Cheapest; the flaw is demonstrated in the tests. |
 | `sliding_window_log` | O(limit) | No | Exact, but stores a timestamp per request. |
 | `sliding_window_counter` | O(1) | No | Weighted sum of two windows; an approximation. |
 
-All four implement `check(key)` (consume) and `peek(key)` (inspect without consuming) and return a `Decision(allowed, limit, remaining, retry_after, reset_after)`.
+All implement `check(key)` (consume) and `peek(key)` (inspect only) and return a `Decision(allowed, limit, remaining, retry_after, reset_after)`.
 
-## Engineering notes
+## Distributed mode (Redis)
 
-- **Atomic check-and-consume.** Each limiter guards its state with a lock. The original unlocked token bucket could over-admit under concurrent threads (a stress test admitted 115 requests against a capacity of 100); the new test suite asserts exactly `limit` admissions across 16 threads x 200 attempts, for every algorithm.
-- **Monotonic clock, injectable.** Uses `time.monotonic()` (immune to wall-clock jumps); tests drive a fake clock, so refill and window logic are tested deterministically with no sleeps.
-- **Bounded memory.** Idle keys are purged periodically (a key with no state is equivalent to a fresh one), and the request log is a fixed-size ring buffer with exact running totals.
-- **Standard headers.** `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and `Retry-After` on 429 responses.
+Set `REDIS_URL` and every limiter switches to Redis. Without it, the app uses in-process memory.
 
-## Project structure
+**Why it matters.** With in-memory state each worker process counts separately. Measured locally with 60 simultaneous requests against a limit of 5, on 4 uvicorn workers:
 
-```
-app/
-  main.py                      # FastAPI app factory, routes, headers
-  config.py                    # tiers, API-key mapping, algorithm selection
-  limiters/
-    base.py                    # RateLimiter interface + Decision
-    token_bucket.py
-    fixed_window.py
-    sliding_window_log.py
-    sliding_window_counter.py
-tests/                         # pytest: algorithms, concurrency, API
-main.py                        # shim so `uvicorn main:app` keeps working
-```
+| Backend | Requests admitted |
+|---|---|
+| in-memory | **20** (5 per worker) |
+| Redis | **5** |
+
+**Why Lua.** A check is read, decide, write. Done from Python as GET then SET, two instances can both read "1 token left" and both admit. `examples/naive_vs_atomic.py` shows it: 2 instances, 16 threads, limit 100. The naive GET/SET version admitted roughly 850 to 900 requests in my runs; the Lua version admitted exactly 100 every time. Redis runs each script atomically, so no other command interleaves.
+
+**Design notes**
+- Time comes from Redis (`TIME`) by default, so instances agree on "now" regardless of local clock skew. Tests inject a clock instead.
+- Keys expire via `PEXPIRE`, so idle state cleans itself up. Keys are namespaced by algorithm and tier.
+- **Failure handling** (`REDIS_FAILURE_MODE`): if Redis is unreachable the app stays up.
+  - `local` (default): per-process in-memory fallback, approximate but still protective
+  - `open`: admit everything
+  - `closed`: reject everything
+
+  A small circuit breaker skips Redis for `REDIS_COOLDOWN` seconds after a failure, so requests don't each wait for a timeout. `/health` reports `degraded` meanwhile.
+
+## Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RATE_LIMIT_ALGORITHM` | `token_bucket` | one of the four algorithms |
+| `REDIS_URL` | unset | enables the Redis backend, e.g. `redis://localhost:6379/0` |
+| `REDIS_FAILURE_MODE` | `local` | `local`, `open` or `closed` |
+| `REDIS_TIMEOUT` | `0.25` | socket timeout in seconds |
+| `REDIS_COOLDOWN` | `5` | seconds to skip Redis after a failure |
+| `REDIS_PREFIX` | `rl` | key prefix |
+| `API_KEYS` | unset | extra keys, e.g. `abc123:premium,def456` (tier optional) |
+
+Only registered API keys are accepted (`free_user` and `premium_user` are built-in demo keys). Unknown or malformed keys get `401` and never create limiter state.
 
 ## Endpoints
 
 | Endpoint | Method | Description |
 |---|---|---|
-| `/protected` | GET | Requires `x-api-key`. `200` if allowed, `429` + `Retry-After` if limited. |
+| `/protected` | GET | Requires `x-api-key`. `200` if allowed; `429` with `Retry-After` if limited; `401` for an unknown key. |
 | `/status/{api_key}` | GET | Remaining quota for a key, without consuming any. |
 | `/logs?limit=N` | GET | Totals plus the most recent N log entries. |
-| `/health` | GET | Liveness + active algorithm. |
+| `/health` | GET | Status (`ok` or `degraded`), algorithm and backend. |
 
-## Run locally
+Responses carry `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` and, on `429`, `Retry-After`.
+
+## Run it
 
 ```bash
 python3 -m venv venv && source venv/bin/activate
 pip install -r requirements-dev.txt
-uvicorn main:app --reload
-RATE_LIMIT_ALGORITHM=sliding_window_counter uvicorn main:app --reload   # try another algorithm
-pytest -q
+
+uvicorn main:app --reload                                    # in-memory
+REDIS_URL=redis://localhost:6379/0 uvicorn main:app          # Redis backend
+RATE_LIMIT_ALGORITHM=sliding_window_counter uvicorn main:app # another algorithm
+
+docker compose up --build                                    # API (4 workers) + Redis on :8000
 ```
 
 ```bash
-for i in {1..7}; do curl -s -o /dev/null -w "%{http_code} " -H "x-api-key: free_user" localhost:8000/protected; done
+# fire 12 requests at once; with a limit of 5 expect about 5x 200 and 7x 429
+seq 1 12 | xargs -P 12 -I{} curl -s -o /dev/null -w "%{http_code}\n" -H "x-api-key: free_user" localhost:8000/protected | sort | uniq -c
 ```
 
-## Limitations / roadmap
+## Tests
 
-- State is in-process: it resets on restart and isn't shared across workers or instances. Next: Redis-backed limiters with atomic Lua scripts behind the same interface.
-- API keys are not yet validated, and `/logs` is unauthenticated.
-- Next: reverse-proxy mode, Prometheus metrics, Docker Compose, load-test benchmarks.
+```bash
+sudo service redis-server start      # Redis tests skip themselves if no server is reachable
+pytest -q
+```
+
+- The same contract tests run on **both backends**: burst limits, `retry_after` accuracy, key isolation, peek not consuming, exact admission under 16 concurrent threads, no boundary burst.
+- A **differential test** drives random traffic through the in-memory and Lua implementations on a fake clock and asserts every decision, `remaining`, `retry_after` and `reset_after` agree.
+- Two simulated app instances share one limit; Lua state expires via TTL; Redis outages are exercised for all three failure modes; the whole app is tested against an unreachable Redis.
+- CI runs against a Redis service container with `REQUIRE_REDIS=1`, so the Redis tests cannot be silently skipped.
+
+## Project structure
+
+```
+app/
+  main.py                      # app factory, routes, headers, auth
+  config.py                    # tiers, API keys, Redis settings
+  limiters/
+    base.py                    # RateLimiter interface + Decision
+    token_bucket.py, fixed_window.py, sliding_window_log.py, sliding_window_counter.py
+    redis_limiters.py          # Lua-script versions of all four
+    resilient.py               # failure policy + circuit breaker
+tests/                         # pytest suite (both backends)
+examples/naive_vs_atomic.py    # why the scripts are atomic
+Dockerfile, docker-compose.yml
+main.py                        # shim so `uvicorn main:app` works
+```
+
+## Roadmap
+
+- Per-IP and per-route limits, reverse-proxy mode, Prometheus metrics
+- Load-test benchmarks (throughput and p99 overhead of a limiter check)
+- Authentication and per-key management beyond the static registry
