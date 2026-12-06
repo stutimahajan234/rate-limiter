@@ -94,8 +94,8 @@ def test_fixed_window_boundary_burst_is_a_known_weakness(make_limiter, clock):
 
 # ---- memory hygiene ---------------------------------------------------------
 @pytest.mark.parametrize("algo", ALGOS)
-def test_purge_drops_idle_keys(algo, make_limiter, clock):
-    lim = make_limiter(algo, limit=5, window=10)
+def test_purge_drops_idle_keys(algo, make_memory_limiter, clock):
+    lim = make_memory_limiter(algo, limit=5, window=10)
     for k in ("a", "b", "c"):
         lim.check(k)
     assert len(lim) == 3
@@ -105,16 +105,16 @@ def test_purge_drops_idle_keys(algo, make_limiter, clock):
 
 
 @pytest.mark.parametrize("algo", ALGOS)
-def test_purge_keeps_active_keys_and_state(algo, make_limiter, clock):
-    lim = make_limiter(algo, limit=2, window=10)
+def test_purge_keeps_active_keys_and_state(algo, make_memory_limiter, clock):
+    lim = make_memory_limiter(algo, limit=2, window=10)
     lim.check("busy"); lim.check("busy")
     lim.purge()                                        # nothing idle yet
     assert not lim.check("busy").allowed
 
 
 @pytest.mark.parametrize("algo", ALGOS)
-def test_automatic_purge_runs_periodically(algo, make_limiter, clock):
-    lim = make_limiter(algo, limit=5, window=10)
+def test_automatic_purge_runs_periodically(algo, make_memory_limiter, clock):
+    lim = make_memory_limiter(algo, limit=5, window=10)
     lim.PURGE_EVERY = 10
     for i in range(5):
         lim.check(f"old{i}")
@@ -127,6 +127,8 @@ def test_automatic_purge_runs_periodically(algo, make_limiter, clock):
 def test_unknown_algorithm_and_bad_config():
     with pytest.raises(ValueError):
         build_limiter("nope", 5, 10)
+    with pytest.raises(ValueError):
+        build_limiter("nope", 5, 10, redis=object())
     with pytest.raises(ValueError):
         build_limiter("token_bucket", 0, 10)
     with pytest.raises(ValueError):
