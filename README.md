@@ -48,6 +48,8 @@ Every request to `/protected` and `/status/*` is first checked against a per-IP 
 
 **Behind a reverse proxy** the socket peer is the proxy, not the user, so every user would share one budget. Set `TRUSTED_PROXY_HOPS=N` to the number of trusted proxies in front of the app. The client is then taken as the Nth entry from the right of `X-Forwarded-For`; entries further left are client-controlled and ignored, so forging the header cannot evade the limit. `GET /whoami` shows the IP the limiter sees, which is how to find the right N for your host.
 
+**Turn off uvicorn's own proxy-header handling.** `serve.py` does this for you. With plain `uvicorn`, pass `--no-proxy-headers`. Reason: when uvicorn is told to trust all proxies (`FORWARDED_ALLOW_IPS=*`, common on PaaS hosts) it replaces the client address with the *leftmost* `X-Forwarded-For` entry, which a client can forge, and that would let anyone rotate their way around the per-IP limit. To check a deployment: `curl -H "X-Forwarded-For: 1.2.3.4" <url>/whoami` must not report `1.2.3.4`.
+
 ## Observability
 
 `GET /metrics` serves Prometheus metrics:

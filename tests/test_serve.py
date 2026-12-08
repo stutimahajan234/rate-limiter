@@ -16,3 +16,10 @@ def test_listening_socket_has_tcp_nodelay(monkeypatch):
         assert sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY) == 1
     finally:
         sock.close()
+
+
+def test_launcher_disables_uvicorn_proxy_header_handling():
+    import argparse
+    import serve
+    args = argparse.Namespace(host="0.0.0.0", port=1, workers=2, log_level="info")
+    assert serve.run_kwargs(args)["proxy_headers"] is False

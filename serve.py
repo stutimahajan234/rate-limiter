@@ -27,6 +27,16 @@ def enable_nodelay() -> None:
     Config.bind_socket = bind_socket_nodelay
 
 
+def run_kwargs(args) -> dict:
+    return dict(
+        host=args.host, port=args.port, workers=args.workers, log_level=args.log_level,
+        # app/client_ip.py (TRUSTED_PROXY_HOPS, rightmost-N of X-Forwarded-For) is the only
+        # proxy-header logic. uvicorn's own takes the LEFTMOST entry when it is told to trust
+        # all proxies, and that entry is client-controlled, so it must stay off.
+        proxy_headers=False,
+    )
+
+
 enable_nodelay()
 
 if __name__ == "__main__":
@@ -35,6 +45,4 @@ if __name__ == "__main__":
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--log-level", default="info")
-    args = ap.parse_args()
-    uvicorn.run("main:app", host=args.host, port=args.port,
-                workers=args.workers, log_level=args.log_level)
+    uvicorn.run("main:app", **run_kwargs(ap.parse_args()))
