@@ -95,3 +95,18 @@ def test_api_keys_env_parsing():
         config.parse_api_keys("abc:gold")
     with pytest.raises(ValueError):
         config.parse_api_keys("bad key:free")
+
+
+def test_ip_limiter_is_separate_from_key_state(client):
+    for key in ("stranger", "bad key!"):
+        hit(client, key)
+    assert client.app.state.ip_limiter is None or len(client.app.state.ip_limiter) == 1
+    assert all(len(lim) == 0 for lim in client.app.state.limiters.values())
+
+
+def test_tiers_env_parsing():
+    parsed = config.parse_tiers("bench:1000000:1, gold:50:10")
+    assert parsed["gold"].limit == 50 and parsed["gold"].window == 10.0
+    for bad in ("x", "x:0:5", "x:5:0", "x:five:5", "bad name:5:5", ":5:5"):
+        with pytest.raises(ValueError):
+            config.parse_tiers(bad)

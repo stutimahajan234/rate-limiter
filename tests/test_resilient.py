@@ -115,3 +115,18 @@ def test_app_starts_with_dead_redis_url(monkeypatch):
     monkeypatch.setattr(config, "REDIS_URL", "redis://127.0.0.1:1/0")
     c = TestClient(create_app())
     assert c.get("/health").json()["backend"] == "redis"
+
+
+def test_event_hook_reports_failures_and_degraded_calls(clock):
+    events = []
+    primary = FlakyLimiter()
+    lim = ResilientLimiter(primary, "open", cooldown=5, clock=clock, on_event=events.append)
+    for _ in range(3):
+        lim.check("k")
+    assert events == ["failure", "degraded", "degraded", "degraded"]
+
+
+def test_limiters_are_always_truthy_without_touching_redis(clock):
+    primary = FlakyLimiter()
+    assert bool(ResilientLimiter(primary, "open", clock=clock))
+    assert primary.calls == 0
