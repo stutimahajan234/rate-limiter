@@ -145,6 +145,23 @@ python benchmarks/http_bench.py            # req/s and p50/p99 through the real 
 
 `http_bench.py` compares `/health` (no limiter) with `/protected` on the in-memory and Redis backends, plus the rejected (429) path. The difference between `/health` and `/protected` is the cost the limiter adds per request, including request logging, headers and metrics. Numbers depend heavily on hardware, worker count and where Redis runs, so measure on your own machine and record the settings you used.
 
+### Results
+
+Setup: laptop with an Intel Core i7-13650HX (20 threads) and 16 GB RAM, plugged in, running WSL2 Ubuntu; Python 3.14; Redis 8.0.5 on localhost. `wrk` with 2 threads and 64 connections for 10 s per row; server is 4 uvicorn workers started with `serve.py`, token bucket, `IP_LIMIT=0`. Second of two consecutive runs; throughput agreed within 3% between them.
+
+| scenario | req/s | p50 (ms) | p99 (ms) | throughput vs baseline |
+|---|---:|---:|---:|---:|
+| baseline: `/health` (no limiter) | 9,874 | 6.24 | 14.45 | |
+| `/protected`, in-memory | 6,031 | 10.51 | 18.23 | -39% |
+| `/protected`, Redis | 3,967 | 15.76 | 29.04 | -60% |
+| `/protected`, Redis, rejected (429) path | 3,707 | 18.38 | 55.65 | -62% |
+
+How to read it:
+- With 64 connections the server is saturated, so p50 is mostly queueing (about connections divided by throughput), not the time one request takes. Use p99 and req/s from this table; for per-request cost use the micro-benchmark below.
+- A single limiter check measured in isolation (`bench_limiters.py`, one thread) takes about 1.3 to 1.7 microseconds in-memory and about 0.18 to 0.22 ms through Redis, which is mostly the localhost round trip. The larger in-memory gap above therefore comes mainly from the rest of the endpoint (request log, headers, metrics), not from the algorithm.
+- The Redis rows pay one network round trip per request, per worker thread. Redis here is on the same machine; a remote Redis adds its network latency to every request.
+- Single machine, loopback traffic, and the load generator shares the CPU with the server: treat these as relative costs, not capacity planning figures.
+
 ## Project structure
 
 ```
