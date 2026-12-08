@@ -17,6 +17,8 @@ import time
 
 from redis.exceptions import RedisError
 
+from typing import Callable
+
 from .base import Clock, Decision, RateLimiter
 
 log = logging.getLogger("ratelimiter")
@@ -27,7 +29,8 @@ MODES = ("open", "closed", "local")
 class ResilientLimiter:
     def __init__(self, primary: RateLimiter, mode: str = "local",
                  fallback: RateLimiter | None = None, cooldown: float = 5.0,
-                 clock: Clock = time.monotonic):
+                 clock: Clock = time.monotonic,
+                 on_event: Callable[[str], None] | None = None):
         if mode not in MODES:
             raise ValueError(f"failure mode must be one of {MODES}, got {mode!r}")
         if mode == "local" and fallback is None:
@@ -39,6 +42,7 @@ class ResilientLimiter:
         self.limit = primary.limit
         self.window = primary.window
         self._clock = clock
+        self._on_event = on_event or (lambda event: None)
         self._down_until = 0.0
         self.failures = 0
         self.degraded_calls = 0
@@ -56,16 +60,21 @@ class ResilientLimiter:
     def __len__(self) -> int:
         return len(self.primary)
 
+    def __bool__(self) -> bool:      # never touch Redis just to test truthiness
+        return True
+
     def _call(self, op: str, key: str) -> Decision:
         if not self.degraded:
             try:
                 return getattr(self.primary, op)(key)
             except RedisError as exc:
                 self.failures += 1
+                self._on_event("failure")
                 self._down_until = self._clock() + self.cooldown
                 log.warning("Redis unavailable (%s: %s); failure mode=%s for %.0fs",
                             type(exc).__name__, exc, self.mode, self.cooldown)
         self.degraded_calls += 1
+        self._on_event("degraded")
         if self.mode == "open":
             return Decision(True, self.limit, self.limit, 0.0, 0.0)
         if self.mode == "closed":

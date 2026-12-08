@@ -66,6 +66,9 @@ class RateLimiter(ABC):
         with self._lock:
             return self._size()
 
+    def __bool__(self) -> bool:      # a limiter is always truthy, even with no keys yet
+        return True
+
     # ---- implemented by each algorithm -----------------------------------
     @abstractmethod
     def _evaluate(self, key: str, now: float, consume: bool) -> Decision: ...
